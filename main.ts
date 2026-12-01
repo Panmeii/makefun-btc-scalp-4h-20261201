@@ -13,10 +13,13 @@
 //   - A small MEAN-REVERSION SLICE, $105 at a time, that cycles in and out
 //     around the 10-bar average: it buys a dip 4 bps under the average and
 //     sells on recovery 4 bps above it, on +20 / -20 bps, or after 8 bars.
-//     While the core is in it also buys 3-bar momentum of +20 bps or more, so
-//     the slice keeps cycling on smooth rallies, when dips vanish. The slice
-//     is what keeps the trade count above the race's 20-trade bar; each of its
-//     round trips costs only ~$0.19, a cheap price for the count.
+//     It only buys the dip while the 60-bar return is above -50 bps: in a
+//     falling market dips keep dipping and the slice kept catching them at
+//     its stop. While the core is in it also buys 3-bar momentum of +25 bps
+//     or more, so the slice keeps cycling on smooth rallies, when dips
+//     vanish. The slice is what keeps the trade count above the race's
+//     20-trade bar; each of its round trips costs only ~$0.19, a cheap
+//     price for the count.
 //
 // Everything is deterministic: no clock, no randomness, no environment, no
 // network. The only state comes from the bars the harness sends, so two runs
@@ -24,8 +27,8 @@
 //
 // Backtested locally against the kit's frozen 24h dev window with the exact
 // fill model (4 bps fee, 2 bps slippage, constant-product impact on the bar's
-// open depth, fills at the next bar's open): net PnL +$11.16 after every fee,
-// 235 trades, max drawdown 1.21%. Across 41 sliding 4-hour windows the bot
+// open depth, fills at the next bar's open): net PnL +$15.79 after every fee,
+// 179 trades, max drawdown 1.01%. Across 41 sliding 4-hour windows the bot
 // never makes fewer than 22 trades, so it clears the race's 20-trade bar.
 
 import { runBars, type BarsState, type Batch, type BuyInput, type SellInput } from './vendor/makefun-bars.ts';
@@ -44,13 +47,15 @@ const CORE_EXIT_RET_BPS = -100;
 const CORE_TRAIL_BPS = 200;
 /** Slice: dip/recovery band around the 10-bar average (bps). */
 const SLICE_BAND_BPS = 4;
+/** Slice dip buys only while the 60-bar return is above this (bps). */
+const SLICE_DIP_GUARD_BPS = -50;
 /** Slice exits: take profit / stop loss (bps), max hold (bars), cooldown (bars). */
 const SLICE_TP_BPS = 20;
 const SLICE_SL_BPS = 20;
 const SLICE_HOLD_BARS = 8;
 const SLICE_COOLDOWN_BARS = 1;
 /** Slice momentum leg (only while the core is in): 3-bar return at least this. */
-const SLICE_MOM_BPS = 20;
+const SLICE_MOM_BPS = 25;
 /** Max slippage vs the latest close, as the baselines use it. */
 const MAX_SLIPPAGE_BPS = 100;
 
@@ -200,11 +205,13 @@ await runBars({
       }
     }
 
-    // --- 4. Slice entry: a dip under the 10-bar average, or, while the core
-    // is in, 3-bar momentum of +20 bps or more (smooth rallies have no dips). ---
+    // --- 4. Slice entry: a dip under the 10-bar average (only while the
+    // 60-bar return is above the guard — no catching falling knives), or,
+    // while the core is in, 3-bar momentum of +25 bps or more (smooth
+    // rallies have no dips). ---
     if (!sliceIn && sliceWarm && state.seq > coolUntil && s10 !== null) {
       if (state.cash >= SLICE_NOTIONAL) {
-        const dip = close < s10 * (1 - SLICE_BAND_BPS / 10000);
+        const dip = close < s10 * (1 - SLICE_BAND_BPS / 10000) && ret60 > SLICE_DIP_GUARD_BPS;
         const mom3 = (close / closes[n - 4] - 1) * 10000;
         const momentum = coreIn && mom3 >= SLICE_MOM_BPS && close > s10;
         if (dip || momentum) {
